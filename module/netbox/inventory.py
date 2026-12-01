@@ -375,6 +375,35 @@ class NetBoxInventory:
                     if isinstance(this_object, NBIPAddress):
                         device_vm_object = this_object.get_device_vm()
 
+                        # If the IP is now attached to a VM whose role does not match the
+                        # vm_role_relation of the source that originally created it, the IP
+                        # has been taken over by another tool. Drop the netbox-sync primary
+                        # and orphaned tags so this tool stops tracking it and prune_data
+                        # will leave it alone.
+                        if isinstance(device_vm_object, NBVM):
+                            source_handler = next(
+                                (s for s in self.source_list if s.source_tag in this_object_tags),
+                                None,
+                            )
+                            get_relation = getattr(source_handler, "get_object_relation", None)
+                            if callable(get_relation):
+                                vm_name = grab(device_vm_object, "data.name")
+                                expected_role = get_relation(vm_name, "vm_role_relation")
+                                if expected_role is not None:
+                                    current_role = grab(device_vm_object, "data.role.data.name")
+                                    if current_role != expected_role:
+                                        logger.info(
+                                            f"IP '{this_object.get_display_name()}' is attached to VM "
+                                            f"'{device_vm_object.get_display_name()}' with role "
+                                            f"'{current_role}' which does not match expected role "
+                                            f"'{expected_role}' from source '{source_handler.name}'. "
+                                            "Releasing netbox-sync management: removing primary and "
+                                            "orphaned tags; IP will not be orphaned or pruned."
+                                        )
+                                        this_object.remove_tags(netbox_handler.primary_tag)
+                                        this_object.remove_tags(netbox_handler.orphaned_tag)
+                                        continue
+
                         if device_vm_object is not None and \
                                 grab(device_vm_object, "data.status") is not None and \
                                 "active" not in str(grab(device_vm_object, "data.status")):
